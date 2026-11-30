@@ -1,11 +1,12 @@
 import os
+import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
-DURATION_SECONDS = 15
+DURATION_SECONDS = 30
 PROCESS_TERMINATION_TIMEOUT_SECONDS = 5
 
 
@@ -30,13 +31,20 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
 
 
 def _build_exe(temp_dir: Path, game_path: str) -> Path:
-    executable_name = Path(game_path).name
-    if not executable_name:
+    windows_path = PureWindowsPath(game_path)
+    if windows_path.drive or ".." in windows_path.parts:
+        raise ValueError("Game executable path must be relative to its game root.")
+
+    relative_parts = windows_path.parts[1:] if windows_path.root else windows_path.parts
+    if not relative_parts:
         raise ValueError("Game executable path must include a file name.")
 
     helper_dir = temp_dir / "helper"
     helper_dir.mkdir(parents=True, exist_ok=True)
-    executable_path = helper_dir / executable_name
+    executable_name = relative_parts[-1]
+    executable_path = helper_dir.joinpath(*relative_parts)
+    executable_path.parent.mkdir(parents=True, exist_ok=True)
+    dist_dir = temp_dir / "dist"
     source_path = Path(__file__).with_name("_do_nothing.py")
 
     subprocess.run(
@@ -50,7 +58,7 @@ def _build_exe(temp_dir: Path, game_path: str) -> Path:
             "--name",
             executable_name,
             "--distpath",
-            str(helper_dir),
+            str(dist_dir),
             "--workpath",
             str(temp_dir / "build"),
             "--specpath",
@@ -60,6 +68,7 @@ def _build_exe(temp_dir: Path, game_path: str) -> Path:
         check=True,
     )
 
+    shutil.move(str(dist_dir / executable_name), str(executable_path))
     return executable_path
 
 
