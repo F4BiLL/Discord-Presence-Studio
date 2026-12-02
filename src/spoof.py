@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -7,7 +8,25 @@ from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
 
 DURATION_SECONDS = 30
+STOP_KEY = "q"
+PROCESS_POLL_INTERVAL_SECONDS = 0.1
 PROCESS_TERMINATION_TIMEOUT_SECONDS = 5
+_DURATION_PATTERN = re.compile(r"(\d+)([smh])", re.IGNORECASE)
+
+
+def parse_duration(value: str) -> int:
+    match = _DURATION_PATTERN.fullmatch(value.strip())
+    if match is None:
+        raise ValueError(
+            "Duration must be a positive number followed by s, m, or h (e.g. 30s or 1m)."
+        )
+
+    amount = int(match.group(1))
+    if amount <= 0:
+        raise ValueError("Duration must be greater than zero.")
+
+    unit_seconds = {"s": 1, "m": 60, "h": 3600}
+    return amount * unit_seconds[match.group(2).lower()]
 
 
 def _terminate(process: subprocess.Popen[bytes]) -> None:
@@ -72,11 +91,37 @@ def _build_exe(temp_dir: Path, game_path: str) -> Path:
     return executable_path
 
 
-def spoof(game_path: str) -> None:
+def _stop_key_pressed() -> bool:
+    if os.name != "nt":
+        return False
+
+    import msvcrt
+
+    if not msvcrt.kbhit():
+        return False
+    return msvcrt.getwch().lower() == STOP_KEY
+
+
+def _wait_for_lifecycle(process: subprocess.Popen[bytes], duration_seconds: int) -> None:
+    deadline = time.monotonic() + duration_seconds
+    while process.poll() is None:
+        if _stop_key_pressed():
+            print(f"\n{STOP_KEY.upper()} pressed; stopping.")
+            return
+
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(PROCESS_POLL_INTERVAL_SECONDS, remaining))
+
+
+def spoof(game_path: str, duration_seconds: int = DURATION_SECONDS) -> None:
     if os.name != "nt":
         raise OSError("This program is only supported on Windows.")
     if not game_path:
         raise ValueError("Game executable path must not be empty.")
+    if duration_seconds <= 0:
+        raise ValueError("Duration must be greater than zero.")
 
     with TemporaryDirectory() as temp_dir:
         executable_path = _build_exe(Path(temp_dir), game_path)
@@ -87,8 +132,10 @@ def spoof(game_path: str) -> None:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
 
-        print("Process started.")
-        time.sleep(DURATION_SECONDS)
-        _terminate(process)
+        print(f"Process started. Press Q to stop (maximum {duration_seconds}s).")
+        try:
+            _wait_for_lifecycle(process, duration_seconds)
+        finally:
+            _terminate(process)
 
     print("\nDone.")
