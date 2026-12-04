@@ -269,14 +269,31 @@ class SpoofApp(App[None]):
         ("escape", "focus_search", "Search"),
     ]
 
-    def __init__(self, duration_seconds: Optional[int] = None) -> None:
+    def __init__(
+        self,
+        duration_seconds: Optional[int] = None,
+        game: Optional[str] = None,
+    ) -> None:
         super().__init__()
         self._fallback_duration_seconds = (
             duration_seconds if duration_seconds is not None else DURATION_SECONDS
         )
         self._duration_seconds = self._fallback_duration_seconds
         self._visible_titles = _game_titles()
-        self._selected_title: Optional[str] = None
+        normalized_game = game.strip().casefold() if game is not None else None
+        self._selected_title = next(
+            (
+                title
+                for title in self._visible_titles
+                if title.casefold() == normalized_game
+            ),
+            None,
+        )
+        self._game_error = (
+            f"Game '{game}' not found. Choose a title above."
+            if game is not None and self._selected_title is None
+            else None
+        )
         self._phase = "idle"
         self._stop_event = threading.Event()
         self._deadline: Optional[float] = None
@@ -308,11 +325,16 @@ class SpoofApp(App[None]):
                             ListItem(Label(title), id=f"game-{index}")
                             for index, title in enumerate(self._visible_titles)
                         ],
-                        initial_index=None,
+                        initial_index=(
+                            self._visible_titles.index(self._selected_title)
+                            if self._selected_title is not None
+                            else None
+                        ),
                         id="game-results",
                     )
                     yield Static(
-                        f"{len(self._visible_titles)} titles · Enter selects top match",
+                        self._game_error
+                        or f"{len(self._visible_titles)} titles · Enter selects top match",
                         id="feedback",
                     )
                 with VerticalScroll(id="control-card", classes="card"):
@@ -625,5 +647,5 @@ class SpoofApp(App[None]):
         status.add_class(f"status-{state}")
 
 
-def main(duration_seconds: Optional[int] = None) -> None:
-    SpoofApp(duration_seconds).run()
+def main(duration_seconds: Optional[int] = None, game: Optional[str] = None) -> None:
+    SpoofApp(duration_seconds, game).run()
