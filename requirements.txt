@@ -1,1 +1,2 @@
 pyinstaller>=6.22,<7
+textual>=8.0,<9

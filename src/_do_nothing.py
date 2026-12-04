@@ -1,7 +1,7 @@
 import tkinter as tk
 
 def main():
-    root = tk.Tk()
+    root: object = tk.Tk()
     root.overrideredirect(True)
     root.geometry("1x1")
     root.mainloop()

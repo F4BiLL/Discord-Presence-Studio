@@ -2,10 +2,8 @@
 .venv/
 
 # IDE files
-.idea/
 .vscode/
 
 # Python cache
-.pytest_cache/
 __pycache__/
 *.pyc

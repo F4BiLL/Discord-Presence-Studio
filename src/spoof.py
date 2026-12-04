@@ -3,11 +3,13 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path, PureWindowsPath
 from tempfile import TemporaryDirectory
+from typing import Callable, Optional
 
-DURATION_SECONDS = 30
+DURATION_SECONDS = 15 * 60
 STOP_KEY = "q"
 PROCESS_POLL_INTERVAL_SECONDS = 0.1
 PROCESS_TERMINATION_TIMEOUT_SECONDS = 5
@@ -49,7 +51,7 @@ def _terminate(process: subprocess.Popen[bytes]) -> None:
     process.wait(timeout=PROCESS_TERMINATION_TIMEOUT_SECONDS)
 
 
-def _build_exe(temp_dir: Path, game_path: str) -> Path:
+def _build_exe(temp_dir: Path, game_path: str, quiet: bool = False) -> Path:
     windows_path = PureWindowsPath(game_path)
     if windows_path.drive or ".." in windows_path.parts:
         raise ValueError("Game executable path must be relative to its game root.")
@@ -66,26 +68,27 @@ def _build_exe(temp_dir: Path, game_path: str) -> Path:
     dist_dir = temp_dir / "dist"
     source_path = Path(__file__).with_name("_do_nothing.py")
 
-    subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "PyInstaller",
-            "--onefile",
-            "--windowed",
-            "--clean",
-            "--name",
-            executable_name,
-            "--distpath",
-            str(dist_dir),
-            "--workpath",
-            str(temp_dir / "build"),
-            "--specpath",
-            str(temp_dir / "spec"),
-            str(source_path),
-        ],
-        check=True,
-    )
+    command = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--onefile",
+        "--windowed",
+        "--clean",
+        "--name",
+        executable_name,
+        "--distpath",
+        str(dist_dir),
+        "--workpath",
+        str(temp_dir / "build"),
+        "--specpath",
+        str(temp_dir / "spec"),
+        str(source_path),
+    ]
+    if quiet:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    else:
+        subprocess.run(command, check=True)
 
     shutil.move(str(dist_dir / executable_name), str(executable_path))
     return executable_path
@@ -102,10 +105,16 @@ def _stop_key_pressed() -> bool:
     return msvcrt.getwch().lower() == STOP_KEY
 
 
-def _wait_for_lifecycle(process: subprocess.Popen[bytes], duration_seconds: int) -> None:
+def _wait_for_lifecycle(
+    process: subprocess.Popen[bytes],
+    duration_seconds: int,
+    stop_event: Optional[threading.Event] = None,
+) -> None:
     deadline = time.monotonic() + duration_seconds
     while process.poll() is None:
-        if _stop_key_pressed():
+        if stop_event is not None and stop_event.is_set():
+            return
+        if stop_event is None and _stop_key_pressed():
             print(f"\n{STOP_KEY.upper()} pressed; stopping.")
             return
 
@@ -115,7 +124,12 @@ def _wait_for_lifecycle(process: subprocess.Popen[bytes], duration_seconds: int)
         time.sleep(min(PROCESS_POLL_INTERVAL_SECONDS, remaining))
 
 
-def spoof(game_path: str, duration_seconds: int = DURATION_SECONDS) -> None:
+def spoof(
+    game_path: str,
+    duration_seconds: int = DURATION_SECONDS,
+    stop_event: Optional[threading.Event] = None,
+    on_started: Optional[Callable[[], None]] = None,
+) -> None:
     if os.name != "nt":
         raise OSError("This program is only supported on Windows.")
     if not game_path:
@@ -123,8 +137,11 @@ def spoof(game_path: str, duration_seconds: int = DURATION_SECONDS) -> None:
     if duration_seconds <= 0:
         raise ValueError("Duration must be greater than zero.")
 
+    quiet = stop_event is not None or on_started is not None
     with TemporaryDirectory() as temp_dir:
-        executable_path = _build_exe(Path(temp_dir), game_path)
+        executable_path = _build_exe(Path(temp_dir), game_path, quiet=quiet)
+        if stop_event is not None and stop_event.is_set():
+            return
 
         process = subprocess.Popen(
             [str(executable_path)],
@@ -132,10 +149,16 @@ def spoof(game_path: str, duration_seconds: int = DURATION_SECONDS) -> None:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
 
-        print(f"Process started. Press Q to stop (maximum {duration_seconds}s).")
         try:
-            _wait_for_lifecycle(process, duration_seconds)
+            if on_started is not None:
+                on_started()
+            if not quiet:
+                print(f"Process started for {duration_seconds}s. Press Q to stop manually.")
+            _wait_for_lifecycle(process, duration_seconds, stop_event)
+        except KeyboardInterrupt:
+            print("\nKeyboard interrupt; stopping.")
         finally:
             _terminate(process)
 
-    print("\nDone.")
+    if not quiet:
+        print("\nDone.")
